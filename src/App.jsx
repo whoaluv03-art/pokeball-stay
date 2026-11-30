@@ -62,6 +62,8 @@ function PublicSite() {
   const carouselViewportRef = useRef(null);
   const carouselTrackRef = useRef(null);
   const carouselGestureRef = useRef(null);
+  const carouselGestureEndRef = useRef(null);
+  const mobileCarouselModeRef = useRef(false);
   const suppressCarouselClickRef = useRef(false);
   const suppressCarouselClickTimerRef = useRef(null);
 
@@ -101,9 +103,14 @@ function PublicSite() {
     const phoneQuery = window.matchMedia("(max-width: 600px)");
     const coarseQuery = window.matchMedia("(pointer: coarse)");
     const updateMobileCarousel = () => {
-      setMobileCarousel(phoneQuery.matches && (coarseQuery.matches || navigator.maxTouchPoints > 0));
+      const nextMobileCarousel = phoneQuery.matches && (coarseQuery.matches || navigator.maxTouchPoints > 0);
+      if (mobileCarouselModeRef.current === nextMobileCarousel) return;
+      mobileCarouselModeRef.current = nextMobileCarousel;
+      setMobileCarousel(nextMobileCarousel);
       setCarouselPosition(0);
       setCarouselDragOffset(0);
+      setCarouselDragging(false);
+      carouselGestureRef.current = null;
     };
     updateMobileCarousel();
     phoneQuery.addEventListener?.("change", updateMobileCarousel);
@@ -130,74 +137,74 @@ function PublicSite() {
   };
   const startCarouselGesture = event => {
     if (!mobileCarousel || !event.isPrimary || event.pointerType === "mouse") return;
+    if (carouselGestureRef.current) return;
     carouselGestureRef.current = {
       id: event.pointerId,
       x: event.clientX,
       y: event.clientY,
       dx: 0,
       dy: 0,
-      canceled: false
+      startedAt: event.timeStamp,
+      direction: null,
+      startOffset: -(carouselPosition / 100) * carouselMaxOffset
     };
-    setCarouselDragging(true);
-    try {
-      event.currentTarget.setPointerCapture?.(event.pointerId);
-    } catch {
-      // Synthetic pointer events may not support pointer capture.
-    }
   };
   const moveCarouselGesture = event => {
     const gesture = carouselGestureRef.current;
-    if (!gesture || gesture.id !== event.pointerId || gesture.canceled) return;
+    if (!gesture || gesture.id !== event.pointerId || gesture.direction === "vertical") return;
     const dx = event.clientX - gesture.x;
     const dy = event.clientY - gesture.y;
     gesture.dx = dx;
     gesture.dy = dy;
-    if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx) * 1.15) {
-      gesture.canceled = true;
-      setCarouselDragging(false);
-      setCarouselDragOffset(0);
-      return;
+    if (!gesture.direction && Math.max(Math.abs(dx), Math.abs(dy)) >= 10) {
+      if (Math.abs(dy) > Math.abs(dx) * 1.15) {
+        gesture.direction = "vertical";
+        setCarouselDragOffset(0);
+        setCarouselDragging(false);
+        return;
+      }
+      if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+        gesture.direction = "horizontal";
+        setCarouselDragging(true);
+      }
     }
-    if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
-      event.preventDefault();
-      const baseOffset = -(carouselPosition / 100) * carouselMaxOffset;
-      setCarouselDragOffset(Math.max(-carouselMaxOffset - baseOffset, Math.min(-baseOffset, dx)));
+    if (gesture.direction === "horizontal") {
+      if (event.cancelable) event.preventDefault();
+      setCarouselDragOffset(Math.max(
+        -carouselMaxOffset - gesture.startOffset,
+        Math.min(-gesture.startOffset, dx)
+      ));
     }
   };
   const endCarouselGesture = event => {
     const gesture = carouselGestureRef.current;
     if (!gesture || gesture.id !== event.pointerId) return;
-    try {
-      event.currentTarget.releasePointerCapture?.(event.pointerId);
-    } catch {
-      // Synthetic pointer events may not support pointer capture.
-    }
-    const horizontal = Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.25;
-    const threshold = Math.min(80, (carouselTrackRef.current?.firstElementChild?.offsetWidth || 320) * 0.22);
-    if (!gesture.canceled && horizontal && Math.abs(gesture.dx) >= threshold) {
+    gesture.dx = event.clientX - gesture.x;
+    gesture.dy = event.clientY - gesture.y;
+    const horizontal = gesture.direction === "horizontal"
+      || (!gesture.direction && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.15);
+    const elapsed = Math.max(1, event.timeStamp - gesture.startedAt);
+    const distance = Math.abs(gesture.dx);
+    const fastSwipe = distance >= 30 && elapsed <= 250 && distance / elapsed >= 0.5;
+    if (horizontal && (distance >= 50 || fastSwipe)) {
       suppressCarouselClickRef.current = true;
       window.clearTimeout(suppressCarouselClickTimerRef.current);
       suppressCarouselClickTimerRef.current = window.setTimeout(() => {
         suppressCarouselClickRef.current = false;
-      }, 350);
+      }, 400);
       moveCarousel(gesture.dx < 0 ? 1 : -1);
-    } else if (!gesture.canceled && Math.abs(gesture.dx) > 10 && horizontal) {
-      suppressCarouselClickRef.current = true;
-      window.clearTimeout(suppressCarouselClickTimerRef.current);
-      suppressCarouselClickTimerRef.current = window.setTimeout(() => {
-        suppressCarouselClickRef.current = false;
-      }, 350);
-      setCarouselDragOffset(0);
-    } else {
-      setCarouselDragOffset(0);
     }
+    setCarouselDragOffset(0);
     setCarouselDragging(false);
     carouselGestureRef.current = null;
   };
+  carouselGestureEndRef.current = endCarouselGesture;
   const suppressCarouselClick = event => {
     if (!suppressCarouselClickRef.current) return;
     event.preventDefault();
     event.stopPropagation();
+    suppressCarouselClickRef.current = false;
+    window.clearTimeout(suppressCarouselClickTimerRef.current);
   };
   const cancelCarouselGesture = event => {
     const gesture = carouselGestureRef.current;
@@ -205,7 +212,19 @@ function PublicSite() {
     setCarouselDragOffset(0);
     setCarouselDragging(false);
     carouselGestureRef.current = null;
+    suppressCarouselClickRef.current = false;
+    window.clearTimeout(suppressCarouselClickTimerRef.current);
   };
+  useEffect(() => {
+    const handlePointerEnd = event => carouselGestureEndRef.current?.(event);
+    const handlePointerCancel = event => cancelCarouselGesture(event);
+    window.addEventListener("pointerup", handlePointerEnd, true);
+    window.addEventListener("pointercancel", handlePointerCancel, true);
+    return () => {
+      window.removeEventListener("pointerup", handlePointerEnd, true);
+      window.removeEventListener("pointercancel", handlePointerCancel, true);
+    };
+  }, []);
   const openDetails = cabin => {
     setSelected(cabin);
     setBookingOpen(false);
@@ -269,8 +288,6 @@ function PublicSite() {
             ref={carouselViewportRef}
             onPointerDown={startCarouselGesture}
             onPointerMove={moveCarouselGesture}
-            onPointerUp={endCarouselGesture}
-            onPointerCancel={cancelCarouselGesture}
             onClickCapture={suppressCarouselClick}
           >
             <div
