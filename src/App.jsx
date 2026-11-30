@@ -56,8 +56,14 @@ function PublicSite() {
   const [bookingSaving, setBookingSaving] = useState(false);
   const [bookingError, setBookingError] = useState("");
   const [bookingSuccess, setBookingSuccess] = useState("");
+  const [mobileCarousel, setMobileCarousel] = useState(false);
+  const [carouselDragging, setCarouselDragging] = useState(false);
+  const [carouselDragOffset, setCarouselDragOffset] = useState(0);
   const carouselViewportRef = useRef(null);
   const carouselTrackRef = useRef(null);
+  const carouselGestureRef = useRef(null);
+  const suppressCarouselClickRef = useRef(false);
+  const suppressCarouselClickTimerRef = useRef(null);
 
   const loadCabins = async () => {
     setLoading(true); setError("");
@@ -91,12 +97,114 @@ function PublicSite() {
     window.addEventListener("resize", updateCarouselRange);
     return () => window.removeEventListener("resize", updateCarouselRange);
   }, [visibleCabins]);
+  useEffect(() => {
+    const phoneQuery = window.matchMedia("(max-width: 600px)");
+    const coarseQuery = window.matchMedia("(pointer: coarse)");
+    const updateMobileCarousel = () => {
+      setMobileCarousel(phoneQuery.matches && (coarseQuery.matches || navigator.maxTouchPoints > 0));
+      setCarouselPosition(0);
+      setCarouselDragOffset(0);
+    };
+    updateMobileCarousel();
+    phoneQuery.addEventListener?.("change", updateMobileCarousel);
+    coarseQuery.addEventListener?.("change", updateMobileCarousel);
+    window.addEventListener("resize", updateMobileCarousel);
+    return () => {
+      phoneQuery.removeEventListener?.("change", updateMobileCarousel);
+      coarseQuery.removeEventListener?.("change", updateMobileCarousel);
+      window.removeEventListener("resize", updateMobileCarousel);
+      window.clearTimeout(suppressCarouselClickTimerRef.current);
+    };
+  }, []);
   const moveCarousel = direction => {
     const firstCard = carouselTrackRef.current?.firstElementChild;
-    const step = carouselMaxOffset
-      ? Math.min(100, ((firstCard?.offsetWidth || 320) + 25) / carouselMaxOffset * 100)
-      : 100;
-    setCarouselPosition(position => Math.max(0, Math.min(100, position + direction * step)));
+    if (!carouselMaxOffset) return;
+    const margin = firstCard ? Number.parseFloat(window.getComputedStyle(firstCard).marginRight) || 0 : 25;
+    const step = (firstCard?.offsetWidth || 320) + margin;
+    setCarouselPosition(position => {
+      const currentOffset = -(position / 100) * carouselMaxOffset;
+      const nextOffset = Math.max(-carouselMaxOffset, Math.min(0, currentOffset - direction * step));
+      return (-nextOffset / carouselMaxOffset) * 100;
+    });
+    setCarouselDragOffset(0);
+  };
+  const startCarouselGesture = event => {
+    if (!mobileCarousel || !event.isPrimary || event.pointerType === "mouse") return;
+    carouselGestureRef.current = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      dx: 0,
+      dy: 0,
+      canceled: false
+    };
+    setCarouselDragging(true);
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic pointer events may not support pointer capture.
+    }
+  };
+  const moveCarouselGesture = event => {
+    const gesture = carouselGestureRef.current;
+    if (!gesture || gesture.id !== event.pointerId || gesture.canceled) return;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
+    gesture.dx = dx;
+    gesture.dy = dy;
+    if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+      gesture.canceled = true;
+      setCarouselDragging(false);
+      setCarouselDragOffset(0);
+      return;
+    }
+    if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      event.preventDefault();
+      const baseOffset = -(carouselPosition / 100) * carouselMaxOffset;
+      setCarouselDragOffset(Math.max(-carouselMaxOffset - baseOffset, Math.min(-baseOffset, dx)));
+    }
+  };
+  const endCarouselGesture = event => {
+    const gesture = carouselGestureRef.current;
+    if (!gesture || gesture.id !== event.pointerId) return;
+    try {
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic pointer events may not support pointer capture.
+    }
+    const horizontal = Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.25;
+    const threshold = Math.min(80, (carouselTrackRef.current?.firstElementChild?.offsetWidth || 320) * 0.22);
+    if (!gesture.canceled && horizontal && Math.abs(gesture.dx) >= threshold) {
+      suppressCarouselClickRef.current = true;
+      window.clearTimeout(suppressCarouselClickTimerRef.current);
+      suppressCarouselClickTimerRef.current = window.setTimeout(() => {
+        suppressCarouselClickRef.current = false;
+      }, 350);
+      moveCarousel(gesture.dx < 0 ? 1 : -1);
+    } else if (!gesture.canceled && Math.abs(gesture.dx) > 10 && horizontal) {
+      suppressCarouselClickRef.current = true;
+      window.clearTimeout(suppressCarouselClickTimerRef.current);
+      suppressCarouselClickTimerRef.current = window.setTimeout(() => {
+        suppressCarouselClickRef.current = false;
+      }, 350);
+      setCarouselDragOffset(0);
+    } else {
+      setCarouselDragOffset(0);
+    }
+    setCarouselDragging(false);
+    carouselGestureRef.current = null;
+  };
+  const suppressCarouselClick = event => {
+    if (!suppressCarouselClickRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const cancelCarouselGesture = event => {
+    const gesture = carouselGestureRef.current;
+    if (!gesture || gesture.id !== event.pointerId) return;
+    setCarouselDragOffset(0);
+    setCarouselDragging(false);
+    carouselGestureRef.current = null;
   };
   const openDetails = cabin => {
     setSelected(cabin);
@@ -156,13 +264,23 @@ function PublicSite() {
         <div className="state-message">Пока домиков нет. Администратор может добавить первый вариант через панель управления.</div>
       ) : (
         <>
-          <div className="cabin-marquee" ref={carouselViewportRef}>
+          <div
+            className="cabin-marquee"
+            ref={carouselViewportRef}
+            onPointerDown={startCarouselGesture}
+            onPointerMove={moveCarouselGesture}
+            onPointerUp={endCarouselGesture}
+            onPointerCancel={cancelCarouselGesture}
+            onClickCapture={suppressCarouselClick}
+          >
             <div
-              className={`cabin-track${carouselPosition ? " manual-position" : ""}`}
+              className={`cabin-track${carouselPosition || mobileCarousel ? " manual-position" : ""}${carouselDragging ? " is-dragging" : ""}`}
               ref={carouselTrackRef}
               style={{
                 "--carousel-travel": `${-carouselMaxOffset}px`,
-                ...(carouselPosition ? { transform: `translateX(-${(carouselPosition / 100) * carouselMaxOffset}px)` } : {})
+                ...(carouselPosition || mobileCarousel || carouselDragOffset
+                  ? { transform: `translateX(${-(carouselPosition / 100) * carouselMaxOffset + carouselDragOffset}px)` }
+                  : {})
               }}
             >
               {visibleCabins.map((c, i) => (

@@ -15,8 +15,10 @@
 .detail-rental>span{font-size:12px;color:#777}
 .detail-rental .detail-price{margin:0}
 .cabin-marquee{overflow:hidden;padding:8px 0 24px}
+.cabin-marquee{touch-action:pan-y pinch-zoom}
 .cabin-track{display:flex;width:max-content;animation:cabin-marquee 55s linear alternate infinite}
 .cabin-track.manual-position{animation:none;transition:transform .2s ease}
+.cabin-track.is-dragging{transition:none;user-select:none}
 .cabin-track>.cabin-card{flex:0 0 clamp(280px,30vw,360px);margin-right:25px}
 .cabin-track>.cabin-card:last-child{margin-right:0}
 .card-info>div{flex:1}
