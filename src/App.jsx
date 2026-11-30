@@ -49,23 +49,14 @@ function PublicSite() {
   const [error, setError] = useState("");
   const [selected, setSelected] = useState(null);
   const [search, setSearch] = useState("");
-  const [carouselPosition, setCarouselPosition] = useState(0);
-  const [carouselMaxOffset, setCarouselMaxOffset] = useState(0);
+  const [activeCabinIndex, setActiveCabinIndex] = useState(1);
+  const [carouselStep, setCarouselStep] = useState(0);
   const [bookingOpen, setBookingOpen] = useState(false);
   const [bookingForm, setBookingForm] = useState(emptyBookingForm);
   const [bookingSaving, setBookingSaving] = useState(false);
   const [bookingError, setBookingError] = useState("");
   const [bookingSuccess, setBookingSuccess] = useState("");
-  const [mobileCarousel, setMobileCarousel] = useState(false);
-  const [carouselDragging, setCarouselDragging] = useState(false);
-  const [carouselDragOffset, setCarouselDragOffset] = useState(0);
-  const carouselViewportRef = useRef(null);
-  const carouselTrackRef = useRef(null);
-  const carouselGestureRef = useRef(null);
-  const carouselGestureEndRef = useRef(null);
-  const mobileCarouselModeRef = useRef(false);
-  const suppressCarouselClickRef = useRef(false);
-  const suppressCarouselClickTimerRef = useRef(null);
+  const carouselStageRef = useRef(null);
 
   const loadCabins = async () => {
     setLoading(true); setError("");
@@ -87,144 +78,27 @@ function PublicSite() {
       .map(name => cabinsByName.get(name))
       .filter(cabin => cabin && `${cabin.name} ${cabin.location} ${cabin.description}`.toLowerCase().includes(query));
   }, [cabins, search]);
+  const centerIndex = Math.min(activeCabinIndex, Math.max(0, visibleCabins.length - 1));
   useEffect(() => {
-    const updateCarouselRange = () => {
-      const viewport = carouselViewportRef.current;
-      const track = carouselTrackRef.current;
-      if (viewport && track) {
-        setCarouselMaxOffset(Math.max(0, track.scrollWidth - viewport.clientWidth));
-      }
-    };
-    updateCarouselRange();
-    window.addEventListener("resize", updateCarouselRange);
-    return () => window.removeEventListener("resize", updateCarouselRange);
+    if (visibleCabins.length) {
+      setActiveCabinIndex(index => Math.min(index, visibleCabins.length - 1));
+    }
   }, [visibleCabins]);
   useEffect(() => {
-    const phoneQuery = window.matchMedia("(max-width: 600px)");
-    const coarseQuery = window.matchMedia("(pointer: coarse)");
-    const updateMobileCarousel = () => {
-      const nextMobileCarousel = phoneQuery.matches && (coarseQuery.matches || navigator.maxTouchPoints > 0);
-      if (mobileCarouselModeRef.current === nextMobileCarousel) return;
-      mobileCarouselModeRef.current = nextMobileCarousel;
-      setMobileCarousel(nextMobileCarousel);
-      setCarouselPosition(0);
-      setCarouselDragOffset(0);
-      setCarouselDragging(false);
-      carouselGestureRef.current = null;
+    const stage = carouselStageRef.current;
+    if (!stage) return undefined;
+    const updateCarouselStep = () => {
+      const stepRatio = window.matchMedia("(max-width: 600px)").matches ? 0.44 : 0.24;
+      setCarouselStep(stage.clientWidth * stepRatio);
     };
-    updateMobileCarousel();
-    phoneQuery.addEventListener?.("change", updateMobileCarousel);
-    coarseQuery.addEventListener?.("change", updateMobileCarousel);
-    window.addEventListener("resize", updateMobileCarousel);
-    return () => {
-      phoneQuery.removeEventListener?.("change", updateMobileCarousel);
-      coarseQuery.removeEventListener?.("change", updateMobileCarousel);
-      window.removeEventListener("resize", updateMobileCarousel);
-      window.clearTimeout(suppressCarouselClickTimerRef.current);
-    };
-  }, []);
+    const resizeObserver = new ResizeObserver(updateCarouselStep);
+    resizeObserver.observe(stage);
+    updateCarouselStep();
+    return () => resizeObserver.disconnect();
+  }, [visibleCabins.length]);
   const moveCarousel = direction => {
-    const firstCard = carouselTrackRef.current?.firstElementChild;
-    if (!carouselMaxOffset) return;
-    const margin = firstCard ? Number.parseFloat(window.getComputedStyle(firstCard).marginRight) || 0 : 25;
-    const step = (firstCard?.offsetWidth || 320) + margin;
-    setCarouselPosition(position => {
-      const currentOffset = -(position / 100) * carouselMaxOffset;
-      const nextOffset = Math.max(-carouselMaxOffset, Math.min(0, currentOffset - direction * step));
-      return (-nextOffset / carouselMaxOffset) * 100;
-    });
-    setCarouselDragOffset(0);
+    setActiveCabinIndex(index => Math.max(0, Math.min(visibleCabins.length - 1, index + direction)));
   };
-  const startCarouselGesture = event => {
-    if (!mobileCarousel || !event.isPrimary || event.pointerType === "mouse") return;
-    if (carouselGestureRef.current) return;
-    carouselGestureRef.current = {
-      id: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      dx: 0,
-      dy: 0,
-      startedAt: event.timeStamp,
-      direction: null,
-      startOffset: -(carouselPosition / 100) * carouselMaxOffset
-    };
-  };
-  const moveCarouselGesture = event => {
-    const gesture = carouselGestureRef.current;
-    if (!gesture || gesture.id !== event.pointerId || gesture.direction === "vertical") return;
-    const dx = event.clientX - gesture.x;
-    const dy = event.clientY - gesture.y;
-    gesture.dx = dx;
-    gesture.dy = dy;
-    if (!gesture.direction && Math.max(Math.abs(dx), Math.abs(dy)) >= 10) {
-      if (Math.abs(dy) > Math.abs(dx) * 1.15) {
-        gesture.direction = "vertical";
-        setCarouselDragOffset(0);
-        setCarouselDragging(false);
-        return;
-      }
-      if (Math.abs(dx) > Math.abs(dy) * 1.15) {
-        gesture.direction = "horizontal";
-        setCarouselDragging(true);
-      }
-    }
-    if (gesture.direction === "horizontal") {
-      if (event.cancelable) event.preventDefault();
-      setCarouselDragOffset(Math.max(
-        -carouselMaxOffset - gesture.startOffset,
-        Math.min(-gesture.startOffset, dx)
-      ));
-    }
-  };
-  const endCarouselGesture = event => {
-    const gesture = carouselGestureRef.current;
-    if (!gesture || gesture.id !== event.pointerId) return;
-    gesture.dx = event.clientX - gesture.x;
-    gesture.dy = event.clientY - gesture.y;
-    const horizontal = gesture.direction === "horizontal"
-      || (!gesture.direction && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.15);
-    const elapsed = Math.max(1, event.timeStamp - gesture.startedAt);
-    const distance = Math.abs(gesture.dx);
-    const fastSwipe = distance >= 30 && elapsed <= 250 && distance / elapsed >= 0.5;
-    if (horizontal && (distance >= 50 || fastSwipe)) {
-      suppressCarouselClickRef.current = true;
-      window.clearTimeout(suppressCarouselClickTimerRef.current);
-      suppressCarouselClickTimerRef.current = window.setTimeout(() => {
-        suppressCarouselClickRef.current = false;
-      }, 400);
-      moveCarousel(gesture.dx < 0 ? 1 : -1);
-    }
-    setCarouselDragOffset(0);
-    setCarouselDragging(false);
-    carouselGestureRef.current = null;
-  };
-  carouselGestureEndRef.current = endCarouselGesture;
-  const suppressCarouselClick = event => {
-    if (!suppressCarouselClickRef.current) return;
-    event.preventDefault();
-    event.stopPropagation();
-    suppressCarouselClickRef.current = false;
-    window.clearTimeout(suppressCarouselClickTimerRef.current);
-  };
-  const cancelCarouselGesture = event => {
-    const gesture = carouselGestureRef.current;
-    if (!gesture || gesture.id !== event.pointerId) return;
-    setCarouselDragOffset(0);
-    setCarouselDragging(false);
-    carouselGestureRef.current = null;
-    suppressCarouselClickRef.current = false;
-    window.clearTimeout(suppressCarouselClickTimerRef.current);
-  };
-  useEffect(() => {
-    const handlePointerEnd = event => carouselGestureEndRef.current?.(event);
-    const handlePointerCancel = event => cancelCarouselGesture(event);
-    window.addEventListener("pointerup", handlePointerEnd, true);
-    window.addEventListener("pointercancel", handlePointerCancel, true);
-    return () => {
-      window.removeEventListener("pointerup", handlePointerEnd, true);
-      window.removeEventListener("pointercancel", handlePointerCancel, true);
-    };
-  }, []);
   const openDetails = cabin => {
     setSelected(cabin);
     setBookingOpen(false);
@@ -283,28 +157,25 @@ function PublicSite() {
         <div className="state-message">Пока домиков нет. Администратор может добавить первый вариант через панель управления.</div>
       ) : (
         <>
-          <div
-            className="cabin-marquee"
-            ref={carouselViewportRef}
-            onPointerDown={startCarouselGesture}
-            onPointerMove={moveCarouselGesture}
-            onClickCapture={suppressCarouselClick}
-          >
-            <div
-              className={`cabin-track${carouselPosition || mobileCarousel ? " manual-position" : ""}${carouselDragging ? " is-dragging" : ""}`}
-              ref={carouselTrackRef}
-              style={{
-                "--carousel-travel": `${-carouselMaxOffset}px`,
-                ...(carouselPosition || mobileCarousel || carouselDragOffset
-                  ? { transform: `translateX(${-(carouselPosition / 100) * carouselMaxOffset + carouselDragOffset}px)` }
-                  : {})
-              }}
-            >
-              {visibleCabins.map((c, i) => (
-                <article className="cabin-card" key={c._id || c.name} onPointerMove={tiltCard} onPointerLeave={resetCardTilt}>
+          <div className="cabin-carousel-stage" ref={carouselStageRef} role="region" aria-label="Карусель домиков">
+            {visibleCabins.map((c, index) => {
+              const relativeIndex = index - centerIndex;
+              const distance = Math.abs(relativeIndex);
+              const position = distance === 0 ? "center" : distance === 1 ? "side" : "outer";
+              const offstage = relativeIndex < -1 || relativeIndex > 2;
+              return (
+                <article
+                  className={`cabin-card is-${position}${offstage ? " is-offstage" : ""}`}
+                  key={c._id || c.name}
+                  style={{ left: `calc(var(--focus-anchor) + ${relativeIndex * carouselStep}px)` }}
+                  onPointerMove={tiltCard}
+                  onPointerLeave={resetCardTilt}
+                  aria-current={position === "center" ? "true" : undefined}
+                  aria-hidden={offstage || undefined}
+                >
                   <button className="card-image" onClick={() => openDetails(c)} aria-label={`Подробнее: ${c.name}`}>
                     <img src={cabinImage(c)} alt={c.name} onError={e => { e.currentTarget.style.display = "none"; }} />
-                    <span className="card-number">0{i + 1}</span>
+                    <span className="card-number">0{index + 1}</span>
                   </button>
                   <div className="card-info">
                     <div><h3>{c.name}</h3><p>⌖ {c.location}</p><p className="card-description">{c.description}</p></div>
@@ -316,12 +187,20 @@ function PublicSite() {
                     <button onClick={() => openDetails(c)} className="round-arrow" aria-label={`Подробнее: ${c.name}`}>↗</button>
                   </div>
                 </article>
-              ))}
-            </div>
-          </div>
-          <div className="carousel-arrows">
-            <button className="carousel-arrow" onClick={() => moveCarousel(-1)} disabled={carouselPosition === 0 || !carouselMaxOffset} aria-label="Назад">←</button>
-            <button className="carousel-arrow" onClick={() => moveCarousel(1)} disabled={carouselPosition >= 100 || !carouselMaxOffset} aria-label="Вперёд">→</button>
+              );
+            })}
+            <button
+              className="carousel-focus-arrow arrow-left"
+              onClick={() => moveCarousel(-1)}
+              disabled={centerIndex === 0}
+              aria-label="Предыдущий домик"
+            >←</button>
+            <button
+              className="carousel-focus-arrow arrow-right"
+              onClick={() => moveCarousel(1)}
+              disabled={centerIndex >= visibleCabins.length - 1}
+              aria-label="Следующий домик"
+            >→</button>
           </div>
         </>
       )}
